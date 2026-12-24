@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-const source = fs.readFileSync(new URL('./批量删除脚本.js', import.meta.url), 'utf8');
+const source = fs.readFileSync(new URL('./batch-delete-scripts.js', import.meta.url), 'utf8');
+const FLOAT_ID = 'tavern-batch-delete-floating-entry';
+const LOAD_MESSAGE = '批量删除脚本已加载，点右下角悬浮按钮或脚本按钮打开';
 const script = (id, enabled, name = id) => ({
   type: 'script', id, enabled, name, content: `code:${id}`, info: '作者注释',
   button: { enabled: true, buttons: [{ name: '按钮', visible: true }] },
@@ -22,7 +24,7 @@ const fixture = () => [
 class Element {
   constructor(tag, doc) {
     this.tagName = tag; this.ownerDocument = doc; this.children = []; this.style = {};
-    this.attributes = {}; this.className = ''; this.value = ''; this._text = '';
+    this.attributes = {}; this.className = ''; this.id = ''; this.value = ''; this._text = '';
     this.checked = false; this.disabled = false; this.indeterminate = false;
     if (tag === 'a') this.download = '';
   }
@@ -31,7 +33,7 @@ class Element {
   appendChild(node) { node.parentNode = this; this.children.push(node); return node; }
   replaceChildren(...nodes) { this.children.forEach(node => { node.parentNode = null; }); this.children = []; nodes.forEach(node => this.appendChild(node)); }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; }
-  setAttribute(key, value) { this.attributes[key] = value; }
+  setAttribute(key, value) { this.attributes[key] = value; if (key === 'id') this.id = value; }
   focus() { this.ownerDocument.activeElement = this; }
   contains(node) { return node === this || this.children.some(child => child.contains(node)); }
   querySelectorAll() { return all(this).filter(node => ['button', 'input', 'select'].includes(node.tagName) && !node.disabled); }
@@ -44,6 +46,7 @@ class Element {
 const all = node => [node, ...node.children.flatMap(all)];
 function makeDocument() {
   const doc = { downloads: [], listeners: {}, createElement: tag => new Element(tag, doc),
+    getElementById: id => all(doc.body).find(node => node.id === id) || null,
     addEventListener: (type, fn) => { doc.listeners[type] = fn; },
     removeEventListener: type => { delete doc.listeners[type]; },
   };
@@ -51,15 +54,28 @@ function makeDocument() {
   doc.defaultView = { Blob, URL: { createObjectURL: blob => { doc.lastBlob = blob; return 'blob:mock'; }, revokeObjectURL() {} } };
   return doc;
 }
+function makeStorage() {
+  const values = new Map();
+  return {
+    getItem: key => values.has(key) ? values.get(key) : null,
+    setItem: (key, value) => { values.set(key, String(value)); },
+  };
+}
 function environment(options = {}) {
   const local = makeDocument(), parent = makeDocument();
   const state = { global: fixture(), character: [], preset: [] };
   const notices = [], registered = [], events = {}, writes = [];
+  const windowListeners = {};
   let core;
   const window = { parent: { document: parent }, alert: message => notices.push(['alert', message]),
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: (type, fn) => { (windowListeners[type] ||= []).push(fn); },
+    removeEventListener: (type, fn) => { windowListeners[type] = (windowListeners[type] || []).filter(item => item !== fn); },
   };
   if (options.crossOrigin) Object.defineProperty(window, 'parent', { get() { throw new Error('跨域'); } });
+  if (options.sessionStorage) {
+    window.sessionStorage = options.sessionStorage;
+    if (!options.crossOrigin) window.parent.sessionStorage = options.sessionStorage;
+  }
   const sandbox = {
     window, document: local, console, Blob,
     setTimeout: () => 1,
@@ -77,8 +93,11 @@ function environment(options = {}) {
     toastr: Object.fromEntries(['info', 'error', 'success', 'warning'].map(kind => [kind, message => notices.push([kind, message])])),
   };
   for (const name of options.missing || []) delete sandbox[name];
-  vm.runInNewContext(source, sandbox, { filename: '批量删除脚本.js' });
+  const run = () => vm.runInNewContext(source, sandbox, { filename: 'batch-delete-scripts.js' });
+  run();
   return { core, state, notices, registered, events, writes, local, parent, sandbox,
+    reload: run,
+    dispatchWindow: (type, event = {}) => (windowListeners[type] || []).slice().forEach(fn => fn(event)),
     open: () => events['button:批量删除脚本'](), doc: options.crossOrigin ? local : parent };
 }
 const button = (env, text) => {
@@ -89,6 +108,8 @@ const select = env => all(env.doc.body).find(node => node.tagName === 'select');
 const search = env => all(env.doc.body).find(node => node.tagName === 'input' && node.type === 'search');
 const row = (env, name) => all(env.doc.body).find(node => node.className.split(' ').includes('tbd-row') && node.textContent.includes(name));
 const checkbox = node => all(node).find(child => child.tagName === 'input' && child.type === 'checkbox');
+const modal = env => all(env.doc.body).find(node => node.className.split(' ').includes('tbd-root')) || null;
+const floating = env => all(env.doc.body).find(node => node.id === FLOAT_ID) || null;
 let passed = 0;
 async function test(name, fn) { await fn(); passed++; console.log(`通过：${name}`); }
 
@@ -184,17 +205,58 @@ await test('空列表、无未启用脚本、旧版 API、读取失败都有提�
   assert.ok(empty.doc.body.textContent.includes('此范围没有脚本')); button(empty, '全选未启用').click();
   assert.ok(empty.notices.some(([, text]) => text.includes('没有可选择的未启用')));
   const old = environment({ missing: ['getScriptTrees'] }); old.open();
-  assert.ok(old.notices.some(([, text]) => text.includes('缺少脚本列表 API'))); assert.equal(old.doc.body.children.length, 0);
+  assert.ok(old.notices.some(([, text]) => text.includes('缺少脚本列表 API'))); assert.equal(modal(old), null);
   const noButton = environment({ missing: ['eventOn', 'toastr'] });
   assert.ok(noButton.notices.some(([, text]) => text.includes('缺少脚本按钮 API')));
+  assert.ok(floating(noButton));
   const failed = environment(); failed.sandbox.getScriptTrees = () => { throw new Error('无角色'); }; failed.open();
   assert.ok(failed.doc.body.textContent.includes('读取全局脚本失败')); assert.equal(button(failed, '删除所选').disabled, true);
+});
+await test('加载完成提示一次；sessionStorage 节流，拿不到存储时直接提示，toastr 缺失静默', () => {
+  const count = env => env.notices.filter(([kind, text]) => kind === 'info' && text === LOAD_MESSAGE).length;
+  const storage = makeStorage();
+  const env = environment({ sessionStorage: storage });
+  assert.equal(count(env), 1);
+  env.reload(); assert.equal(count(env), 1);
+  const noStorage = environment();
+  assert.equal(count(noStorage), 1); noStorage.reload(); assert.equal(count(noStorage), 2);
+  const silent = environment({ missing: ['toastr'] });
+  assert.equal(silent.notices.some(([kind, text]) => kind === 'alert' && text === LOAD_MESSAGE), false);
+});
+await test('悬浮按钮创建/查重/点击打开/×会话隐藏/pagehide 清理', () => {
+  const storage = makeStorage();
+  const env = environment({ sessionStorage: storage });
+  const entry = floating(env); assert.ok(entry);
+  const open = all(entry).find(node => node.tagName === 'button' && node.textContent === '批量删除'); assert.ok(open);
+  open.click(); assert.ok(modal(env)); button(env, '关闭').click(); assert.equal(modal(env), null);
+  env.reload();
+  assert.equal(all(env.parent.body).filter(node => node.id === FLOAT_ID).length, 1);
+  const close = all(floating(env)).find(node => node.tagName === 'button' && node.textContent === '×'); assert.ok(close);
+  close.click(); assert.equal(floating(env), null);
+  env.reload(); assert.equal(floating(env), null);
+  assert.equal(storage.getItem('tavern-batch-delete-floating-hidden-v2'), '1');
+  const cleanupEnv = environment();
+  assert.ok(floating(cleanupEnv)); cleanupEnv.dispatchWindow('pagehide'); assert.equal(floating(cleanupEnv), null);
+  const broken = environment();
+  broken.parent.createElement = () => { throw new Error('DOM 创建失败'); };
+  all(floating(broken)).find(node => node.tagName === 'button' && node.textContent === '批量删除').click();
+  assert.ok(broken.notices.some(([kind, text]) => kind === 'error' && text.includes('打开批量删除窗口失败') && text.includes('DOM 创建失败')));
+});
+await test('按钮 API 缺失时降级为悬浮按钮并可打开弹窗', () => {
+  const env = environment({ missing: ['appendInexistentScriptButtons', 'eventOn', 'getButtonEvent'] });
+  assert.equal(env.registered.length, 0);
+  assert.ok(env.notices.some(([kind, text]) => kind === 'warning' && text.includes('缺少脚本按钮 API') && text.includes('悬浮按钮')));
+  const entry = floating(env); assert.ok(entry);
+  all(entry).find(node => node.tagName === 'button' && node.textContent === '批量删除').click();
+  assert.ok(modal(env));
 });
 await test('跨域 parent 回退；名称按纯文本渲染；重复打开单窗口；关闭移除窗口', () => {
   const env = environment({ crossOrigin: true }); env.state.global = [script('evil', false, '<img src=x onerror=alert(1)>')]; env.open();
   assert.equal(env.parent.body.children.length, 0); assert.ok(env.local.body.textContent.includes('<img src=x onerror=alert(1)>'));
   assert.equal(all(env.doc.body).filter(node => node.tagName === 'img').length, 0);
-  env.open(); assert.equal(env.doc.body.children.length, 1); button(env, '关闭').click(); assert.equal(env.doc.body.children.length, 0);
+  assert.ok(floating(env));
+  env.open(); assert.equal(all(env.doc.body).filter(node => node.className.split(' ').includes('tbd-root')).length, 1);
+  button(env, '关闭').click(); assert.equal(modal(env), null); assert.ok(floating(env));
 });
 await test('大量选择确认截断名单且保留总数；文件夹内自身防止新空文件夹删除', () => {
   const env = environment(); env.state.global = Array.from({ length: 45 }, (_, i) => script(`script-${i}`, false)); env.open();

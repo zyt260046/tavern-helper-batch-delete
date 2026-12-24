@@ -1,8 +1,12 @@
-// 酒馆助手全局脚本：批量删除脚本。无需导入库或构建。
+// 酒馆助手全局脚本：批量删除脚本 v2。无需导入库或构建。
 (() => {
   'use strict';
   const NAME = '批量删除脚本';
   const SCOPES = { global: '全局脚本', character: '角色脚本', preset: '预设脚本' };
+  const LOAD_MESSAGE = '批量删除脚本已加载，点右下角悬浮按钮或脚本按钮打开';
+  const FLOAT_ID = 'tavern-batch-delete-floating-entry';
+  const LOAD_NOTICE_KEY = 'tavern-batch-delete-load-notice-v2';
+  const FLOAT_HIDDEN_KEY = 'tavern-batch-delete-floating-hidden-v2';
 
   // 纯函数：只读取输入，保留未删除对象及其全部字段。
   function flattenScripts(trees) {
@@ -52,17 +56,38 @@
     globalThis.__TAVERN_BATCH_DELETE_TEST__({ flattenScripts, isProtected, selectableScripts, disabledIds, filterTrees, backupFolder });
   }
 
-  let selfId = '';
-  try { if (typeof getScriptId === 'function') selfId = String(getScriptId() || ''); } catch (_) { /* 旧版本按名称保护 */ }
   let active = null;
-  function notify(message, kind = 'info') {
+  function notify(message, kind = 'info', options = {}) {
     // toastr 的消息会作为 HTML 处理，故即使提示含异常文本也要转义。
     const escaped = String(message).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
     try {
-      const toast = typeof toastr !== 'undefined' ? toastr : window.parent.toastr;
-      if (toast && typeof toast[kind] === 'function') { toast[kind](escaped); return; }
+      const toast = typeof toastr !== 'undefined' ? toastr : (window.toastr || window.parent.toastr);
+      if (toast && typeof toast[kind] === 'function') { toast[kind](escaped); return true; }
     } catch (_) { /* 跨域时回退 */ }
-    try { window.alert(String(message)); } catch (_) { console.log(`[${NAME}] ${message}`); }
+    if (!options.silent) {
+      try { window.alert(String(message)); return true; }
+      catch (_) { try { console.log(`[${NAME}] ${message}`); } catch (_) { /* 忽略日志失败 */ } }
+    }
+    return false;
+  }
+  function getSessionStorage() {
+    try { if (window.parent.sessionStorage) return window.parent.sessionStorage; } catch (_) { /* 跨域回退 */ }
+    try { if (window.sessionStorage) return window.sessionStorage; } catch (_) { /* 当前窗口不可用 */ }
+    try { return typeof sessionStorage !== 'undefined' && sessionStorage ? sessionStorage : null; } catch (_) { return null; }
+  }
+  function hasFlag(key) {
+    const storage = getSessionStorage();
+    try { return !!storage && storage.getItem(key) === '1'; } catch (_) { return false; }
+  }
+  function setFlag(key) {
+    const store = getSessionStorage();
+    try { if (store) store.setItem(key, '1'); } catch (_) { /* 无存储时仅当前实例生效 */ }
+  }
+  let selfId = '';
+  try {
+    if (typeof getScriptId === 'function') selfId = String(getScriptId() || '');
+  } catch (error) {
+    notify(`读取脚本 ID 失败，已按名称保护自身：${error.message || error}`, 'warning');
   }
   function apiError() {
     const missing = [];
@@ -94,6 +119,71 @@
       if (link) link.remove();
       if (url) setTimeout(() => urlApi.revokeObjectURL(url), 60000);
     }
+  }
+
+  function openDialogSafely() {
+    try { openDialog(); } catch (error) { notify(`打开批量删除窗口失败：${error.message || error}`, 'error'); }
+  }
+
+  function installFloatingButton() {
+    const doc = hostDocument();
+    if (!doc || !doc.body) throw new Error('找不到可挂载悬浮按钮的页面 body');
+    if (typeof doc.getElementById === 'function') {
+      let old = doc.getElementById(FLOAT_ID);
+      while (old) { old.remove(); old = doc.getElementById(FLOAT_ID); }
+    }
+    if (hasFlag(FLOAT_HIDDEN_KEY)) return null;
+
+    const root = doc.createElement('div');
+    root.id = FLOAT_ID;
+    root.setAttribute('aria-label', '批量删除悬浮入口');
+    const style = doc.createElement('style');
+    style.textContent = `
+      #${FLOAT_ID}{position:fixed;right:12px;bottom:90px;z-index:2147482000;display:flex;align-items:flex-start;gap:4px;font:12px/1.2 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:dark;pointer-events:none}
+      #${FLOAT_ID}>*{pointer-events:auto}
+      #${FLOAT_ID} .tbd-floating-open{min-height:36px;padding:8px 11px;border:1px solid rgba(197,167,239,.65);border-radius:19px;background:rgba(52,42,64,.8);color:#f2eaf7;font:inherit;font-weight:600;white-space:nowrap;box-shadow:0 3px 12px rgba(0,0,0,.35);cursor:pointer;touch-action:manipulation;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
+      #${FLOAT_ID} .tbd-floating-close{width:24px;height:24px;min-height:24px;padding:0;margin-top:-6px;border:1px solid rgba(197,167,239,.55);border-radius:50%;background:rgba(32,27,39,.9);color:#f2eaf7;font:inherit;font-size:15px;line-height:20px;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer;touch-action:manipulation}
+      #${FLOAT_ID} button:focus-visible{outline:2px solid #c5a7ef;outline-offset:2px}
+      @media(max-width:480px){#${FLOAT_ID}{right:10px;bottom:90px}}
+    `;
+    root.appendChild(style);
+    const open = doc.createElement('button');
+    open.type = 'button';
+    open.className = 'tbd-floating-open';
+    open.textContent = '批量删除';
+    open.setAttribute('aria-label', '打开批量删除弹窗');
+    open.onclick = event => {
+      if (event && event.preventDefault) event.preventDefault();
+      openDialogSafely();
+    };
+    const close = doc.createElement('button');
+    close.type = 'button';
+    close.className = 'tbd-floating-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', '隐藏悬浮按钮');
+    let cleaned = false;
+    function cleanup() {
+      if (cleaned) return;
+      cleaned = true;
+      try { root.remove(); } catch (_) { /* 页面可能已卸载 */ }
+      try { window.removeEventListener('pagehide', cleanup); } catch (_) { /* 忽略 */ }
+    }
+    close.onclick = event => {
+      if (event && event.preventDefault) event.preventDefault();
+      setFlag(FLOAT_HIDDEN_KEY);
+      cleanup();
+    };
+    root.appendChild(open);
+    root.appendChild(close);
+    doc.body.appendChild(root);
+    try { window.addEventListener('pagehide', cleanup, { once: true }); }
+    catch (_) { try { window.addEventListener('pagehide', cleanup); } catch (_) { /* 无法注册清理 */ } }
+    return root;
+  }
+
+  function showLoadNoticeOnce() {
+    if (hasFlag(LOAD_NOTICE_KEY)) return;
+    if (notify(LOAD_MESSAGE, 'info', { silent: true })) setFlag(LOAD_NOTICE_KEY);
   }
 
   function openDialog() {
@@ -355,15 +445,29 @@
   }
 
   try {
-    if (typeof appendInexistentScriptButtons !== 'function' || typeof eventOn !== 'function' || typeof getButtonEvent !== 'function') {
-      notify('当前酒馆助手缺少脚本按钮 API，请升级后使用。', 'error');
-      return;
+    let entryReady = false;
+    const buttonApis = ['appendInexistentScriptButtons', 'eventOn', 'getButtonEvent']
+      .filter(name => typeof globalThis[name] !== 'function');
+    if (buttonApis.length) {
+      notify(`当前酒馆助手缺少脚本按钮 API（${buttonApis.join('、')}），已降级为右下角悬浮按钮。`, 'warning');
+    } else {
+      try {
+        appendInexistentScriptButtons([{ name: NAME, visible: true }]);
+        eventOn(getButtonEvent(NAME), openDialogSafely);
+        entryReady = true;
+      } catch (error) {
+        notify(`脚本按钮注册失败：${error.message || error}，已尝试使用右下角悬浮按钮。`, 'error');
+      }
     }
-    appendInexistentScriptButtons([{ name: NAME, visible: true }]);
-    eventOn(getButtonEvent(NAME), () => {
-      try { openDialog(); } catch (error) { notify(`打开批量删除窗口失败：${error.message || error}`, 'error'); }
-    });
+    try {
+      if (installFloatingButton()) entryReady = true;
+    } catch (error) {
+      notify(`悬浮按钮创建失败：${error.message || error}`, 'error');
+    }
     const missing = apiError();
     if (missing) notify(missing, 'warning');
-  } catch (error) { notify(`批量删除脚本初始化失败：${error.message || error}`, 'error'); }
+    if (entryReady) showLoadNoticeOnce();
+  } catch (error) {
+    notify(`批量删除脚本初始化失败：${error.message || error}`, 'error');
+  }
 })();
