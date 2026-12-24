@@ -1,10 +1,10 @@
-// SillyTavern 第三方扩展：酒馆助手批量删除 v2.2.0。无需导入库或构建。
+// SillyTavern 第三方扩展：酒馆助手批量删除 v2.2.1。无需导入库或构建。
 (() => {
   'use strict';
   const NAME = '批量删除脚本';
   const SCOPES = { global: '全局脚本', character: '角色脚本', preset: '预设脚本' };
-  console.log('[酒馆助手批量删除] v2.2.0 script executed');
-  const LOAD_MESSAGE = '酒馆助手批量删除 v2.2.0 已加载';
+  console.log('[酒馆助手批量删除] v2.2.1 script executed');
+  const LOAD_MESSAGE = '酒馆助手批量删除 v2.2.1 已加载';
   const FLOAT_ID = 'tavern-batch-delete-floating-entry';
   const SETTINGS_ID = 'tavern-batch-delete-settings-entry';
   const BAR_ID = 'tavern-batch-delete-bar-entry';
@@ -320,10 +320,24 @@
     }
   }
 
+  function panelVisible(root, panel) {
+    if (!document.documentElement?.contains(root)) return false;
+    if (typeof root.showModal === 'function' && !root.open) return false;
+    for (const node of [root, panel]) {
+      const computed = window.getComputedStyle?.(node);
+      if (computed?.display === 'none' || computed?.visibility === 'hidden' || computed?.visibility === 'collapse' || Number(computed?.opacity) === 0) return false;
+      const rect = node.getBoundingClientRect();
+      const width = window.innerWidth || document.documentElement.clientWidth;
+      const height = window.innerHeight || document.documentElement.clientHeight;
+      if (!(rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < width && rect.top < height)) return false;
+    }
+    return true;
+  }
+
   function openDialog() {
     const doc = document;
     if (active) {
-      if (doc.documentElement?.contains(active.root)) { active.focus(); return; }
+      if (panelVisible(active.root, active.panel)) { active.focus(); return; }
       active.close(); // 弹窗被主题移除后恢复滚动和监听，再重新打开。
     }
     if (!doc.body && !doc.documentElement) { notify('页面尚未准备好，请稍后再点按钮。', 'warning'); return; }
@@ -333,12 +347,23 @@
       if (text !== undefined) node.textContent = String(text); // 名称一律作为文本，禁止 HTML 注入
       return node;
     };
-    const root = el('div', 'tbd-root');
-    for (const [key, value] of Object.entries({ position: 'fixed', inset: '0', 'z-index': '2147483647', display: 'flex', 'pointer-events': 'auto' })) {
-      root.style.setProperty(key, value, 'important');
+    let root = el('dialog', 'tbd-root');
+    let nativeDialog = typeof root.showModal === 'function';
+    if (!nativeDialog) root = el('div', 'tbd-root');
+    const important = (node, values) => {
+      for (const [key, value] of Object.entries(values)) node.style.setProperty(key, value, 'important');
+    };
+    function styleRoot() {
+      important(root, { position: 'fixed', inset: '0', width: '100vw', height: '100dvh',
+        'z-index': '2147483647', display: 'flex', visibility: 'visible', opacity: '1', transform: 'none',
+        background: nativeDialog ? 'transparent' : 'rgba(0,0,0,.76)', color: '#eee',
+        border: 'none', padding: '0', margin: '0', 'max-width': 'none', 'max-height': 'none',
+        'box-sizing': 'border-box', 'align-items': 'center', 'justify-content': 'center', 'pointer-events': 'auto' });
     }
+    styleRoot();
     const style = el('style');
     style.textContent = `
+      dialog.tbd-root::backdrop{background:rgba(0,0,0,.76)}
       .tbd-root{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.76);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;color:#eee;font:15px/1.5 system-ui,sans-serif;color-scheme:dark;overscroll-behavior:contain}
       .tbd-root *{box-sizing:border-box}.tbd-root .tbd-panel{width:min(720px,100%);height:92vh;height:92dvh;max-height:950px;background:#242327;border:1px solid #5b5462;border-radius:14px;display:flex;flex-direction:column;overflow:hidden;position:relative;box-shadow:0 10px 45px #0009}
       .tbd-root .tbd-head,.tbd-root .tbd-footer{padding:12px 14px;flex-shrink:0;background:#2d2a30}.tbd-root .tbd-title{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:18px;font-weight:600}.tbd-root .tbd-tools{padding:10px 14px;flex-shrink:0;max-height:42%;overflow:auto}
@@ -354,6 +379,14 @@
     panel.setAttribute('aria-modal', 'true');
     panel.setAttribute('aria-label', NAME);
     panel.tabIndex = -1;
+    function sizePanel() {
+      important(panel, { display: 'flex', visibility: 'visible', opacity: '1', transform: 'none',
+        position: 'relative', inset: 'auto', width: 'min(720px,100vw)',
+        height: window.innerWidth <= 480 ? '100dvh' : '92dvh',
+        'max-width': 'none', 'max-height': 'none', 'min-width': '0', 'min-height': '0', margin: '0',
+        background: '#242327', color: '#eee', 'flex-direction': 'column', overflow: 'hidden', 'box-sizing': 'border-box' });
+    }
+    sizePanel();
     root.appendChild(panel);
     const head = el('div', 'tbd-head');
     const title = el('div', 'tbd-title');
@@ -403,12 +436,32 @@
     const scrollHost = doc.body || doc.documentElement;
     const previousOverflow = scrollHost.style.overflow;
     scrollHost.style.overflow = 'hidden';
+    let closed = false;
+    let recoveryObserver = null;
+    let recoveryTimer = null;
+    let visibilityTimer = null;
+    let recoveries = 0;
+    let recoveryStopped = false;
+    let remounting = false;
+    let fallbackTried = !nativeDialog;
+    function stopRecovery() {
+      recoveryStopped = true;
+      recoveryObserver?.disconnect();
+      if (recoveryTimer !== null) clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+    }
     function close() {
-      if (busy) return;
+      if (closed || busy) return;
+      closed = true;
+      stopRecovery();
+      if (visibilityTimer !== null) clearTimeout(visibilityTimer);
+      root.onclose = null; root.oncancel = null; root.onclick = null;
+      if (nativeDialog && root.open) { try { root.close(); } catch (_) { /* 已关闭 */ } }
       root.remove();
       scrollHost.style.overflow = previousOverflow;
       doc.removeEventListener('keydown', onKey);
       window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('resize', sizePanel);
       active = null;
       try { if (previousFocus) previousFocus.focus(); } catch (_) { /* 已被卸载 */ }
     }
@@ -424,22 +477,76 @@
         else if (!event.shiftKey && (doc.activeElement === last || !area.contains(doc.activeElement))) { event.preventDefault(); first.focus(); }
       }
     }
+    function bindRoot() {
+      root.onclick = event => { if (event.target === root && !confirmation) close(); };
+      root.oncancel = event => { event.preventDefault(); if (confirmation) cancelConfirm(); else close(); };
+      root.onclose = () => {
+        // close 事件异步派发；内部重新 showModal 后忽略旧的 close 事件。
+        if (!remounting && !root.open) onHide();
+      };
+    }
+    function mount(reopen = false) {
+      // 从文档移除会丢失 top layer，但 open 属性可能仍为 true。
+      remounting = true;
+      try {
+        if (reopen && nativeDialog && root.open) root.close();
+        doc.documentElement.appendChild(root);
+        if (nativeDialog && !root.open) root.showModal();
+      } finally { remounting = false; }
+    }
+    function useFallback() {
+      fallbackTried = true;
+      const old = root;
+      old.onclose = null; old.oncancel = null; old.onclick = null;
+      if (nativeDialog && old.open) { try { old.close(); } catch (_) { /* 忽略 */ } }
+      root = el('div', 'tbd-root');
+      nativeDialog = false;
+      root.appendChild(style); root.appendChild(panel);
+      old.remove(); styleRoot(); bindRoot(); mount();
+    }
+    function checkRecovery() {
+      if (closed || recoveryStopped) return;
+      if (doc.documentElement.contains(root) && (!nativeDialog || root.open)) return;
+      if (recoveries >= 3) {
+        stopRecovery();
+        notify('批量删除弹窗被主题/扩展反复移除，恢复失败（已重试 3 次）。请停用拦截扩展后重新打开。', 'error', { silent: true });
+        return;
+      }
+      recoveries++;
+      try {
+        try { mount(true); } catch (error) { if (!fallbackTried) useFallback(); else throw error; }
+        notify('批量删除弹窗被主题/扩展移除，已恢复。', 'warning', { silent: true });
+      } catch (error) {
+        notify(`恢复批量删除弹窗失败：${error.message || error}`, 'error', { silent: true });
+      }
+    }
+    function pollRecovery() {
+      checkRecovery();
+      if (!closed && !recoveryStopped) recoveryTimer = setTimeout(pollRecovery, 500);
+    }
     closeButton.onclick = close;
-    root.onclick = event => { if (event.target === root && !confirmation) close(); };
+    bindRoot();
     doc.addEventListener('keydown', onKey);
     window.addEventListener('pagehide', onHide);
+    window.addEventListener('resize', sizePanel);
     try {
-      (doc.body || doc.documentElement).appendChild(root);
-      const computed = window.getComputedStyle?.(root);
-      if (!doc.documentElement.contains(root) || computed?.display === 'none' || computed?.visibility === 'hidden' ||
-        (typeof root.getClientRects === 'function' && !root.getClientRects().length)) {
-        doc.documentElement.appendChild(root);
+      try { mount(); } catch (error) { if (!fallbackTried) useFallback(); else throw error; }
+    } catch (error) { onHide(); throw error; }
+    active = { get root() { return root; }, panel, close: onHide, focus: () => (confirmation || panel).focus() };
+    if (typeof MutationObserver === 'function') {
+      recoveryObserver = new MutationObserver(checkRecovery);
+      recoveryObserver.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] });
+    } else recoveryTimer = setTimeout(pollRecovery, 500);
+    // 真正可见时无需成功 toast；被拦截时给出诊断并只尝试一次 div 挂载。
+    visibilityTimer = setTimeout(() => {
+      visibilityTimer = null;
+      if (closed || panelVisible(root, panel)) return;
+      notify('批量删除弹窗被主题/扩展拦截，500ms 后仍不可见，正在尝试兼容挂载。请更新主题或停用拦截扩展后重试。', 'error', { silent: true });
+      if (!fallbackTried) {
+        try { useFallback(); panel.focus(); }
+        catch (error) { notify(`兼容挂载失败：${error.message || error}`, 'error', { silent: true }); }
       }
-    } catch (error) {
-      try { doc.documentElement.appendChild(root); }
-      catch (fallbackError) { close(); throw fallbackError; }
-    }
-    active = { root, close: onHide, focus: () => (confirmation || panel).focus() };
+    }, 500);
 
     function updateCount() {
       count.textContent = `已选 ${selected.size} 个脚本`;

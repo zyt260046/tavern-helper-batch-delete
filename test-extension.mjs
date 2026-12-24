@@ -8,7 +8,7 @@ const FLOAT_ID = 'tavern-batch-delete-floating-entry';
 const SETTINGS_ID = 'tavern-batch-delete-settings-entry';
 const BAR_ID = 'tavern-batch-delete-bar-entry';
 const MENU_ID = 'tavern-batch-delete-menu-entry';
-const LOAD_MESSAGE = '酒馆助手批量删除 v2.2.0 已加载';
+const LOAD_MESSAGE = '酒馆助手批量删除 v2.2.1 已加载';
 const script = (id, enabled, name = id) => ({
   type: 'script', id, enabled, name, content: `code:${id}`, info: '作者注释',
   button: { enabled: true, buttons: [] }, data: { nested: id }, export_with: { data: false },
@@ -27,6 +27,15 @@ class Element {
     Object.assign(this, { tagName: tag, ownerDocument: doc, children: [], style: makeStyle(), attributes: {},
       className: '', id: '', value: '', _text: '', checked: false, disabled: false, indeterminate: false });
     if (tag === 'a') this.download = '';
+    if (tag === 'dialog' && doc.dialogMode) {
+      this.open = false; this.showCount = 0;
+      this.showModal = () => {
+        this.showCount++;
+        if (doc.dialogMode === 'throw') throw new Error('showModal blocked');
+        assert.ok(doc.documentElement.contains(this)); this.open = true;
+      };
+      this.close = () => { this.open = false; this.onclose?.(); };
+    }
   }
   get textContent() { return this._text + this.children.map(node => node.textContent).join(''); }
   set textContent(value) { this._text = String(value); this.replaceChildren(); }
@@ -44,6 +53,7 @@ class Element {
     }
   }
   setAttribute(key, value) { this.attributes[key] = value; if (key === 'id') this.id = value; }
+  getBoundingClientRect() { return this.rect || { left: 0, top: 0, right: 720, bottom: 600, width: 720, height: 600 }; }
   focus() { this.ownerDocument.activeElement = this; }
   contains(node) { return node === this || this.children.some(child => child.contains(node)); }
   matches(selector) { return selector.startsWith('#') ? this.id === selector.slice(1) : selector.startsWith('.') ? this.className.split(' ').includes(selector.slice(1)) : this.tagName === selector; }
@@ -111,6 +121,7 @@ function environment(options = {}) {
   const doc = makeDocument(), notices = [], writes = [], reads = [], timers = [], listeners = {}, logs = [], warnings = [], appListeners = {};
   let jqueryReady;
   const state = { global: fixture(), character: [], preset: [] };
+  doc.dialogMode = options.dialogMode;
   let elapsed = 0, core;
   const helper = {
     getScriptTrees({ type }) { assert.equal(this, helper); reads.push(type); return structuredClone(state[type]); },
@@ -125,7 +136,7 @@ function environment(options = {}) {
   for (const name of options.missing || []) delete helper[name];
   if (!options.noContainers) addContainers(doc, options.settings, options.destination);
   if (options.loading) { doc.body = null; doc.readyState = 'loading'; }
-  const window = { sessionStorage: options.storage || makeStorage(), performance: { timeOrigin: options.timeOrigin || 1000 },
+  const window = { innerWidth: 800, innerHeight: 700, getComputedStyle: node => ({ display: node.style.display || 'block', visibility: node.style.visibility || 'visible', opacity: node.style.opacity || '1' }), sessionStorage: options.storage || makeStorage(), performance: { timeOrigin: options.timeOrigin || 1000 },
     alert: message => notices.push(['alert', message]),
     toastr: Object.fromEntries(['info', 'success', 'warning', 'error'].map(kind => [kind, message => notices.push([kind, message])])),
     addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
@@ -143,12 +154,14 @@ function environment(options = {}) {
       observe(target) { this.target = target; }
       disconnect() { this.target = null; this.records = []; }
     },
-    setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
+    setTimeout: (fn, delay) => { const timer = { fn, delay }; timers.push(timer); return timer; },
+    clearTimeout: timer => { const index = timers.indexOf(timer); if (index >= 0) timers.splice(index, 1); },
     __TAVERN_BATCH_DELETE_TEST__: value => { core = value; return { importSlashCommands: options.importSlashCommands || (async () => { throw new Error('mock: modules unavailable'); }) }; },
   };
+  if (options.noObserver) delete sandbox.MutationObserver;
   const run = () => vm.runInNewContext(source, sandbox, { filename: 'index.js' });
   run();
-  return { doc, window, core, helper, state, notices, writes, reads, timers, logs, warnings, appListeners, reload: run,
+  return { doc, window, core, helper, state, notices, writes, reads, timers, logs, warnings, appListeners, listeners, sandbox, reload: run,
     appEvent: type => (appListeners[type] || []).map(fn => fn()),
     jqueryReady: () => jqueryReady(),
     get elapsed() { return elapsed; },
@@ -163,20 +176,20 @@ function environment(options = {}) {
   };
 }
 const button = (env, text) => {
-  const node = all(env.doc.body).find(node => node.tagName === 'button' && node.textContent === text);
+  const node = all(env.doc.documentElement).find(node => node.tagName === 'button' && node.textContent === text);
   assert.ok(node, `存在按钮：${text}`); return node;
 };
-const modal = env => all(env.doc.body).find(node => node.className.split(' ').includes('tbd-root')) || null;
+const modal = env => all(env.doc.documentElement).find(node => node.className.split(' ').includes('tbd-root')) || null;
 const floating = env => env.doc.getElementById(FLOAT_ID);
 const checkbox = node => all(node).find(child => child.tagName === 'input' && child.type === 'checkbox');
-const row = (env, name) => all(env.doc.body).find(node => node.className.split(' ').includes('tbd-row') && node.textContent.includes(name));
+const row = (env, name) => all(env.doc.documentElement).find(node => node.className.split(' ').includes('tbd-row') && node.textContent.includes(name));
 let passed = 0;
 async function test(name, fn) { await fn(); passed++; console.log(`通过：${name}`); }
 
-await test('manifest 是可安装的 v2.2.0 扩展，加载顺序在酒馆助手之后', () => {
+await test('manifest 是可安装的 v2.2.1 扩展，加载顺序在酒馆助手之后', () => {
   assert.deepEqual(manifest, {
     display_name: '酒馆助手批量删除', loading_order: 101, js: 'index.js', author: 'zyt260046',
-    version: '2.2.0', homePage: 'https://github.com/zyt260046/tavern-helper-batch-delete',
+    version: '2.2.1', homePage: 'https://github.com/zyt260046/tavern-helper-batch-delete',
     auto_update: true, minimum_client_version: '1.13.0',
   });
 });
@@ -196,10 +209,10 @@ await test('异步等待 TavernHelper，主页面创建按钮并点击打开弹�
 });
 await test('全选未启用含同名旧脚本，确认名单与备份一致，删除写回 global', async () => {
   const env = environment(); env.open(); button(env, '全选未启用').click();
-  assert.ok(env.doc.body.textContent.includes('已选 4 个脚本'));
+  assert.ok(env.doc.documentElement.textContent.includes('已选 4 个脚本'));
   assert.equal(checkbox(row(env, 'disabled-folder')).indeterminate, true);
   button(env, '删除所选').click(); assert.deepEqual(env.writes, []);
-  const names = all(env.doc.body).find(node => node.className === 'tbd-confirm-list').textContent;
+  const names = all(env.doc.documentElement).find(node => node.className === 'tbd-confirm-list').textContent;
   assert.equal(names, '1. 批量删除脚本\n2. off-top\n3. off-child\n4. off-in-enabled');
   await button(env, '确认删除 4 个').click();
   assert.deepEqual(env.writes, ['global']);
@@ -215,9 +228,9 @@ await test('角色与预设删除只写对应 scope，切换清空选择', async
   const env = environment(); env.state.character = [script('char', false)]; env.state.preset = [script('preset', false)];
   env.open(); button(env, '全选未启用').click();
   for (const scope of ['character', 'preset']) {
-    const select = all(env.doc.body).find(node => node.tagName === 'select');
+    const select = all(env.doc.documentElement).find(node => node.tagName === 'select');
     select.value = scope; select.onchange();
-    assert.ok(env.doc.body.textContent.includes('已选 0 个脚本'));
+    assert.ok(env.doc.documentElement.textContent.includes('已选 0 个脚本'));
     button(env, '全选未启用').click(); button(env, '删除所选').click();
     await button(env, '确认删除 1 个').click(); assert.equal(env.state[scope].length, 0);
   }
@@ -259,9 +272,9 @@ await test('DOM 尚未就绪时 DOMContentLoaded 补装，不依赖 API', () => 
 });
 await test('按钮去重、加载 toast 会话节流、×隐藏与 pagehide 清理', () => {
   const env = environment(); env.open(); env.open();
-  assert.equal(all(env.doc.body).filter(node => node.className === 'tbd-root').length, 1);
+  assert.equal(all(env.doc.documentElement).filter(node => node.className === 'tbd-root').length, 1);
   button(env, '关闭').click(); env.reload();
-  assert.equal(all(env.doc.body).filter(node => node.id === FLOAT_ID).length, 1);
+  assert.equal(all(env.doc.documentElement).filter(node => node.id === FLOAT_ID).length, 1);
   assert.equal(env.notices.filter(([, text]) => text === LOAD_MESSAGE).length, 1);
   button(env, '×').click(); assert.equal(floating(env), null); env.reload(); assert.equal(floating(env), null);
   assert.equal(env.window.sessionStorage.getItem('tavern-batch-delete-extension-floating-hidden-v2.1'), '1');
@@ -285,14 +298,14 @@ await test('取消与列表变化不写回或下载，备份关闭仍可删除',
   await button(env, '确认删除 4 个').click();
   assert.equal(env.writes.length, 0); assert.equal(env.doc.downloads.length, 0);
   assert.ok(env.notices.some(([, text]) => text.includes('已变化')));
-  checkbox(all(env.doc.body).find(node => node.tagName === 'label' && node.textContent === '删除前下载备份')).checked = false;
+  checkbox(all(env.doc.documentElement).find(node => node.tagName === 'label' && node.textContent === '删除前下载备份')).checked = false;
   button(env, '全选未启用').click(); button(env, '删除所选').click(); await button(env, '确认删除 4 个').click();
   assert.deepEqual(env.writes, ['global']); assert.equal(env.doc.downloads.length, 0);
 });
 await test('名称纯文本渲染，备份下载失败提示，API 消失时阻止删除', async () => {
   const env = environment(); env.state.global = [script('evil', false, '<img src=x>')]; env.open();
-  assert.ok(env.doc.body.textContent.includes('<img src=x>'));
-  assert.equal(all(env.doc.body).filter(node => node.tagName === 'img').length, 0);
+  assert.ok(env.doc.documentElement.textContent.includes('<img src=x>'));
+  assert.equal(all(env.doc.documentElement).filter(node => node.tagName === 'img').length, 0);
   env.doc.defaultView.URL.createObjectURL = () => { throw new Error('下载被阻止'); };
   button(env, '全选未启用').click(); button(env, '删除所选').click(); await button(env, '确认删除 1 个').click();
   assert.deepEqual(env.writes, ['global']);
@@ -317,7 +330,7 @@ await test('三个主入口都打开弹窗，设置抽屉可展开', () => {
   }
   for (let i = 0; i < 5; i++) env.core.installEntries();
   for (const id of [SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID]) {
-    assert.equal(all(env.doc.body).filter(node => node.id === id).length, 1);
+    assert.equal(all(env.doc.documentElement).filter(node => node.id === id).length, 1);
   }
 });
 await test('容器后出现靠重试补装，重建靠 Observer 补装，自身 mutation 不循环', () => {
@@ -375,7 +388,7 @@ await test('APP_READY 与 APP_INITIALIZED 延后补装，晚监听自动触发�
     assert.equal(pending.length, Object.keys(appEvents).length);
     pending.forEach(timer => timer.fn());
     assert.ok(env.doc.getElementById(BAR_ID));
-    assert.equal(all(env.doc.body).filter(node => node.id === SETTINGS_ID).length, 1);
+    assert.equal(all(env.doc.documentElement).filter(node => node.id === SETTINGS_ID).length, 1);
     assert.equal(env.notices.filter(([, text]) => text === LOAD_MESSAGE).length, 1);
   }
   const late = environment({ appEvents: { APP_READY: 'ready' }, appAlreadyReady: true });
@@ -388,7 +401,7 @@ await test('getContext 抛错静默回退，jQuery ready 与立即安装并存',
   const env = environment({ noContainers: true, jquery: true });
   addContainers(env.doc); env.jqueryReady(); env.jqueryReady();
   for (const id of [SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID]) {
-    assert.equal(all(env.doc.body).filter(node => node.id === id).length, 1);
+    assert.equal(all(env.doc.documentElement).filter(node => node.id === id).length, 1);
   }
 });
 await test('settings2 优先，旧宿主条目迁移后全文档仍只有一份', () => {
@@ -435,7 +448,7 @@ await test('斜杠 import 失败、类缺失、注册抛错均静默降级且不
 });
 await test('执行诊断日志与 toast 不等待酒馆助手，toastr 不可用不 alert', () => {
   const env = environment({ delayed: true });
-  assert.deepEqual(env.logs[0], ['[酒馆助手批量删除] v2.2.0 script executed']);
+  assert.deepEqual(env.logs[0], ['[酒馆助手批量删除] v2.2.1 script executed']);
   assert.deepEqual(env.notices, [['info', LOAD_MESSAGE]]);
   env.window.sessionStorage = null;
   env.doc.listeners.DOMContentLoaded();
@@ -454,16 +467,17 @@ await test('stale active 自愈，关闭后可以再次打开，root 关键样�
   button(env, '关闭').click(); assert.equal(modal(env), null); assert.equal(env.doc.body.style.overflow, undefined);
   env.open(); assert.ok(modal(env));
 });
-await test('root append 失败或不可见时回退 documentElement', () => {
+await test('原生 root 挂载失败回退 div，不可见挂载 500ms 后诊断', () => {
   for (const invisible of [false, true]) {
-    const env = environment();
+    const env = environment({ dialogMode: 'success' });
     if (invisible) env.window.getComputedStyle = () => ({ display: 'none' });
     else {
-      const append = env.doc.body.appendChild.bind(env.doc.body);
-      env.doc.body.appendChild = node => { if (node.className === 'tbd-root') throw new Error('body blocked'); return append(node); };
+      const append = env.doc.documentElement.appendChild.bind(env.doc.documentElement);
+      env.doc.documentElement.appendChild = node => { if (node.tagName === 'dialog') throw new Error('dialog append blocked'); return append(node); };
     }
-    env.open(); const root = env.doc.documentElement.querySelector('.tbd-root');
-    assert.ok(root); assert.equal(root.parentNode, env.doc.documentElement);
+    env.open(); env.tick(); const root = env.doc.documentElement.querySelector('.tbd-root');
+    assert.ok(root); assert.equal(root.tagName, 'div'); assert.equal(root.parentNode, env.doc.documentElement);
+    if (invisible) assert.ok(env.notices.some(([kind, text]) => kind === 'error' && text.includes('500ms')));
     root.querySelector('button').click(); assert.equal(env.doc.documentElement.querySelector('.tbd-root'), null);
   }
 });
@@ -503,6 +517,102 @@ await test('父容器 pointer-events none 时入口自身 auto important，重�
   assert.ok(env.logs.some(([text]) => text.includes(BAR_ID)));
   button(env, '关闭').click(); env.reload(); env.open();
   assert.equal(env.doc.events.click.filter(item => item.capture).length, 1);
-  assert.equal(all(env.doc.body).filter(node => node.className === 'tbd-root').length, 1);
+  assert.equal(all(env.doc.documentElement).filter(node => node.className === 'tbd-root').length, 1);
+});
+await test('dialog showModal 成功进入 modal，关键样式与移动端尺寸 inline important', () => {
+  const env = environment({ dialogMode: 'success' }); env.window.innerWidth = 390; env.open();
+  const root = modal(env), panel = root.querySelector('.tbd-panel');
+  assert.equal(root.tagName, 'dialog'); assert.equal(root.open, true); assert.equal(root.showCount, 1);
+  assert.equal(root.parentNode, env.doc.documentElement);
+  for (const node of [root, panel]) {
+    for (const key of ['display', 'visibility', 'opacity', 'transform', 'position', 'inset', 'width', 'height', 'background', 'color']) {
+      assert.equal(node.style.getPropertyPriority(key), 'important', key);
+    }
+  }
+  for (const [key, value] of Object.entries({ border: 'none', padding: '0', 'max-width': 'none', 'max-height': 'none', background: 'transparent' })) assert.equal(root.style[key], value);
+  assert.ok(root.textContent.includes('::backdrop')); assert.equal(panel.style.width, 'min(720px,100vw)');
+  assert.equal(panel.style.height, '100dvh'); env.window.innerWidth = 800; env.dispatchWindow('resize'); assert.equal(panel.style.height, '92dvh');
+  env.tick(); assert.equal(env.notices.some(([kind]) => kind === 'success'), false);
+});
+await test('showModal 抛错和缺失都回退 div 到 documentElement，保留列表与关闭能力', () => {
+  for (const dialogMode of ['throw', undefined]) {
+    const env = environment({ dialogMode }); env.open(); const root = modal(env);
+    assert.equal(root.tagName, 'div'); assert.equal(root.parentNode, env.doc.documentElement);
+    assert.equal(root.style.background, 'rgba(0,0,0,.76)'); assert.ok(row(env, 'off-top'));
+    button(env, '关闭').click(); assert.equal(modal(env), null); assert.equal(env.timers.length, 0);
+  }
+});
+await test('active 被隐藏、透明或移出视口时重新打开，旧监听与 overflow 正确清理', () => {
+  for (const failure of ['display', 'visibility', 'opacity', 'rect', 'panel']) {
+    const env = environment({ dialogMode: 'success' }); env.open(); const old = modal(env);
+    if (failure === 'rect') old.rect = { left: 900, top: 0, right: 1000, bottom: 500, width: 100, height: 500 };
+    else if (failure === 'panel') old.querySelector('.tbd-panel').style.display = 'none';
+    else old.style[failure] = { display: 'none', visibility: 'hidden', opacity: '0' }[failure];
+    env.open(); assert.notEqual(modal(env), old); assert.equal(old.open, false);
+    assert.equal(env.doc.events.keydown.length, 1); assert.equal(env.doc.body.style.overflow, 'hidden');
+    button(env, '关闭').click(); assert.equal(env.doc.body.style.overflow, undefined); assert.equal(env.timers.length, 0);
+  }
+});
+await test('root 被移除后自动恢复，同一 panel 保留选择，dialog 重新 showModal', () => {
+  const env = environment({ dialogMode: 'success' }); env.open(); button(env, '全选未启用').click();
+  const root = modal(env), panel = root.querySelector('.tbd-panel');
+  root.remove(); env.flushMutations();
+  assert.equal(modal(env), root); assert.equal(root.open, true); assert.equal(root.showCount, 2);
+  root.onclose(); assert.equal(modal(env), root); // 模拟内部重开后到达的旧 close 事件
+  assert.equal(root.querySelector('.tbd-panel'), panel); assert.ok(panel.textContent.includes('已选 4 个脚本'));
+  assert.ok(env.notices.some(([kind, text]) => kind === 'warning' && text.includes('已恢复')));
+  button(env, '关闭').click(); env.flushMutations(); assert.equal(modal(env), null);
+});
+await test('恢复最多 3 次，之后 error toast 并停止观察，关闭不再恢复', () => {
+  const env = environment({ dialogMode: 'success' }); env.open(); const root = modal(env);
+  for (let i = 0; i < 3; i++) { root.remove(); env.flushMutations(); assert.equal(modal(env), root); }
+  root.remove(); env.flushMutations(); assert.equal(modal(env), null);
+  assert.equal(env.notices.filter(([, text]) => text.includes('已恢复')).length, 3);
+  assert.equal(env.notices.filter(([kind, text]) => kind === 'error' && text.includes('已重试 3 次')).length, 1);
+  env.flushMutations(); assert.equal(env.doc.observers.at(-1).target, null);
+  env.dispatchWindow('pagehide'); assert.equal(env.timers.length, 0); assert.equal(env.doc.events.keydown.length, 0);
+});
+await test('dialog open 被清掉可恢复，showModal 再次抛错时转 div', () => {
+  const env = environment({ dialogMode: 'success' }); env.open(); const root = modal(env);
+  root.open = false; env.doc.observers.at(-1).callback([]); assert.equal(root.open, true);
+  root.remove(); root.open = false; root.showModal = () => { throw new Error('later blocked'); };
+  env.flushMutations(); assert.equal(modal(env).tagName, 'div'); assert.ok(row(env, 'off-top'));
+});
+await test('Esc、backdrop、关闭按钮和原生 close 事件统一清理且幂等，fallback 同样可关', () => {
+  for (const dialogMode of ['success', undefined]) for (const mode of ['Escape', 'backdrop', 'button', 'close', 'cancel']) {
+    if (!dialogMode && ['close', 'cancel'].includes(mode)) continue;
+    const env = environment({ dialogMode }); env.doc.body.style.overflow = 'scroll'; env.open(); const root = modal(env);
+    const closeEvent = root.onclose;
+    if (mode === 'Escape') env.doc.listeners.keydown({ key: 'Escape', preventDefault() {} });
+    if (mode === 'backdrop') root.click();
+    if (mode === 'button') button(env, '关闭').click();
+    if (mode === 'close') root.close();
+    if (mode === 'cancel') root.oncancel({ preventDefault() {} });
+    closeEvent();
+    assert.equal(modal(env), null); assert.equal(env.doc.body.style.overflow, 'scroll');
+    assert.equal(env.doc.events.keydown.length, 0); assert.equal(env.listeners.resize.length, 0);
+    assert.equal(env.timers.length, 0); assert.equal(env.doc.observers.at(-1).target, null);
+    env.open(); assert.ok(modal(env));
+  }
+});
+await test('500ms 仍不可见提示拦截并仅 fallback 一次，可见面板无额外成功 toast', () => {
+  const env = environment({ dialogMode: 'success' }); env.open(); const old = modal(env);
+  const panel = old.querySelector('.tbd-panel'); panel.rect = { left: 900, top: 0, right: 1000, bottom: 100, width: 100, height: 100 };
+  assert.equal(env.notices.some(([kind]) => kind === 'error'), false); env.tick();
+  assert.equal(env.elapsed, 500); assert.equal(modal(env).tagName, 'div'); assert.equal(old.open, false);
+  assert.equal(modal(env).querySelector('.tbd-panel'), panel); assert.equal(env.timers.length, 0);
+  assert.equal(env.notices.filter(([kind, text]) => kind === 'error' && text.includes('500ms') && text.includes('拦截')).length, 1);
+  const visible = environment({ dialogMode: 'success' }); visible.open(); visible.tick();
+  assert.equal(visible.notices.length, 2); assert.equal(modal(visible).tagName, 'dialog');
+});
+await test('无 MutationObserver 时轻量定时恢复，关闭立即停', () => {
+  const env = environment({ dialogMode: 'success', noObserver: true }); env.open(); const root = modal(env);
+  root.remove(); root.open = false; env.tick(); assert.equal(modal(env), root); assert.equal(root.open, true);
+  button(env, '关闭').click(); assert.equal(env.timers.length, 0);
+  const exhausted = environment({ dialogMode: 'success', noObserver: true }); exhausted.open(); const old = modal(exhausted);
+  exhausted.tick(); exhausted.tick(); // 初次存活检查和可见性诊断
+  for (let i = 0; i < 3; i++) { old.remove(); exhausted.tick(); assert.equal(modal(exhausted), old); }
+  old.remove(); exhausted.tick(); assert.equal(exhausted.timers.length, 0);
+  assert.ok(exhausted.notices.some(([kind, text]) => kind === 'error' && text.includes('已重试 3 次')));
 });
 console.log(`\n扩展版全部 ${passed} 组测试通过。DOM 为最小 mock，未验证真实移动端排版与文件落盘。`);
