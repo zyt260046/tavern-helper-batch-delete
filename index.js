@@ -1,12 +1,17 @@
-// SillyTavern 第三方扩展：酒馆助手批量删除 v2.0.0。无需导入库或构建。
+// SillyTavern 第三方扩展：酒馆助手批量删除 v2.1.0。无需导入库或构建。
 (() => {
   'use strict';
   const NAME = '批量删除脚本';
   const SCOPES = { global: '全局脚本', character: '角色脚本', preset: '预设脚本' };
-  const LOAD_MESSAGE = '酒馆助手批量删除已加载，点右下角悬浮按钮打开';
+  const LOAD_MESSAGE = '酒馆助手批量删除已加载：点底栏「批量删除」，或扩展设置「酒馆助手批量删除」打开；魔法棒菜单也有入口。';
   const FLOAT_ID = 'tavern-batch-delete-floating-entry';
-  const LOAD_NOTICE_KEY = 'tavern-batch-delete-extension-load-notice-v2';
-  const FLOAT_HIDDEN_KEY = 'tavern-batch-delete-extension-floating-hidden-v2';
+  const SETTINGS_ID = 'tavern-batch-delete-settings-entry';
+  const BAR_ID = 'tavern-batch-delete-bar-entry';
+  const MENU_ID = 'tavern-batch-delete-menu-entry';
+  // timeOrigin 在同一页面内不变，刷新后改变：每次刷新提示一次。
+  const LOAD_NOTICE_KEY = 'tavern-batch-delete-extension-load-notice-v2.1';
+  const PAGE_NOTICE_TOKEN = String(window.performance?.timeOrigin || Date.now());
+  const FLOAT_HIDDEN_KEY = 'tavern-batch-delete-extension-floating-hidden-v2.1';
 
   // 纯函数：只读取输入，保留未删除对象及其全部字段。
   function flattenScripts(trees) {
@@ -55,7 +60,7 @@
 
   // 仅显式测试环境取得纯函数；正常运行不向全局注入测试接口。
   if (typeof globalThis.__TAVERN_BATCH_DELETE_TEST__ === 'function') {
-    globalThis.__TAVERN_BATCH_DELETE_TEST__({ flattenScripts, isProtected, selectableScripts, disabledIds, filterTrees, backupFolder });
+    globalThis.__TAVERN_BATCH_DELETE_TEST__({ flattenScripts, isProtected, selectableScripts, disabledIds, filterTrees, backupFolder, installEntries });
   }
 
   let active = null;
@@ -119,10 +124,8 @@
   function installFloatingButton() {
     const doc = document;
     if (!doc || !doc.body) throw new Error('找不到可挂载悬浮按钮的页面 body');
-    if (typeof doc.getElementById === 'function') {
-      let old = doc.getElementById(FLOAT_ID);
-      while (old) { old.remove(); old = doc.getElementById(FLOAT_ID); }
-    }
+    const old = doc.getElementById(FLOAT_ID);
+    if (old) return old;
     if (hasFlag(FLOAT_HIDDEN_KEY)) return null;
 
     const root = doc.createElement('div');
@@ -130,12 +133,12 @@
     root.setAttribute('aria-label', '批量删除悬浮入口');
     const style = doc.createElement('style');
     style.textContent = `
-      #${FLOAT_ID}{position:fixed;right:12px;bottom:90px;z-index:2147482000;display:flex;align-items:flex-start;gap:4px;font:12px/1.2 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:dark;pointer-events:none}
+      #${FLOAT_ID}{position:fixed;right:12px;bottom:calc(110px + env(safe-area-inset-bottom,0px));z-index:2147482000;display:flex;align-items:flex-start;gap:4px;font:12px/1.2 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:dark;pointer-events:none}
       #${FLOAT_ID}>*{pointer-events:auto}
       #${FLOAT_ID} .tbd-floating-open{min-height:36px;padding:8px 11px;border:1px solid rgba(197,167,239,.65);border-radius:19px;background:rgba(52,42,64,.8);color:#f2eaf7;font:inherit;font-weight:600;white-space:nowrap;box-shadow:0 3px 12px rgba(0,0,0,.35);cursor:pointer;touch-action:manipulation;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
       #${FLOAT_ID} .tbd-floating-close{width:24px;height:24px;min-height:24px;padding:0;margin-top:-6px;border:1px solid rgba(197,167,239,.55);border-radius:50%;background:rgba(32,27,39,.9);color:#f2eaf7;font:inherit;font-size:15px;line-height:20px;box-shadow:0 2px 8px rgba(0,0,0,.35);cursor:pointer;touch-action:manipulation}
       #${FLOAT_ID} button:focus-visible{outline:2px solid #c5a7ef;outline-offset:2px}
-      @media(max-width:480px){#${FLOAT_ID}{right:10px;bottom:90px}}
+      @media(max-width:480px){#${FLOAT_ID}{right:10px}}
     `;
     root.appendChild(style);
     const open = doc.createElement('button');
@@ -173,8 +176,94 @@
   }
 
   function showLoadNoticeOnce() {
-    if (hasFlag(LOAD_NOTICE_KEY)) return;
-    if (notify(LOAD_MESSAGE, 'info', { silent: true })) setFlag(LOAD_NOTICE_KEY);
+    const storage = getSessionStorage();
+    try { if (storage?.getItem(LOAD_NOTICE_KEY) === PAGE_NOTICE_TOKEN) return; } catch (_) { /* 存储不可用 */ }
+    if (notify(LOAD_MESSAGE, 'info', { silent: true })) {
+      try { storage?.setItem(LOAD_NOTICE_KEY, PAGE_NOTICE_TOKEN); } catch (_) { /* 存储不可用 */ }
+    }
+  }
+
+  function entryElement(tag, id, className, text) {
+    const node = document.createElement(tag);
+    if (id) node.id = id;
+    node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  }
+  function entryButton(id, text) {
+    const button = entryElement('button', id, 'menu_button interactable', text);
+    button.type = 'button';
+    button.title = '批量删除脚本';
+    button.setAttribute('aria-label', '批量删除脚本');
+    Object.assign(button.style, {
+      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+      minHeight: '32px', padding: '4px 8px', margin: '2px', width: 'auto',
+      flex: '0 0 auto', fontSize: '12px', lineHeight: '1.2', whiteSpace: 'nowrap',
+      border: '1px solid #8b789e', borderRadius: '6px',
+      background: '#342a40', color: '#f2eaf7', cursor: 'pointer', touchAction: 'manipulation',
+    });
+    button.onclick = event => { event?.preventDefault?.(); openDialogSafely(); };
+    return button;
+  }
+  function installSettingsEntry() {
+    const host = document.getElementById('extensions_settings') || document.getElementById('extensions_settings2');
+    if (!host) return;
+    const existing = document.getElementById(SETTINGS_ID);
+    if (existing) { if (!host.contains(existing)) host.appendChild(existing); return; }
+    const root = entryElement('div', SETTINGS_ID, 'extension_container');
+    const drawer = entryElement('div', '', 'inline-drawer');
+    const header = entryElement('div', '', 'inline-drawer-toggle inline-drawer-header');
+    header.appendChild(entryElement('b', '', '', '酒馆助手批量删除'));
+    const icon = entryElement('div', '', 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
+    header.appendChild(icon);
+    header.tabIndex = 0;
+    header.setAttribute('role', 'button');
+    header.setAttribute('aria-expanded', 'false');
+    const content = entryElement('div', '', 'inline-drawer-content');
+    content.style.display = 'none';
+    content.appendChild(entryElement('p', '', '', '多选并批量删除酒馆助手的全局、角色或预设脚本。删除前可下载备份，并需确认名单；请先安装并启用酒馆助手。'));
+    content.appendChild(entryButton('tavern-batch-delete-settings-open', '打开批量删除'));
+    // 自己控制展开，阻止 ST 的委托处理再次切换，确保移动端和主题下也能展开。
+    header.onclick = event => {
+      event?.preventDefault?.(); event?.stopPropagation?.();
+      const expanded = content.style.display === 'none';
+      content.style.display = expanded ? 'block' : 'none';
+      header.setAttribute('aria-expanded', String(expanded));
+      icon.className = `inline-drawer-icon fa-solid fa-circle-chevron-${expanded ? 'up up' : 'down down'}`;
+    };
+    header.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') header.onclick(event); };
+    Object.assign(header.style, { minHeight: '36px', cursor: 'pointer', padding: '6px' });
+    drawer.appendChild(header); drawer.appendChild(content); root.appendChild(drawer); host.appendChild(root);
+  }
+  function installBarEntry() {
+    const form = document.getElementById('send_form');
+    if (!form) return;
+    const host = ['rightSendForm', 'leftSendForm', 'qr--bar']
+      .map(id => document.getElementById(id)).find(node => node && form.contains(node)) || form;
+    const existing = document.getElementById(BAR_ID);
+    if (existing) { if (existing.parentNode !== host) host.appendChild(existing); return; }
+    host.appendChild(entryButton(BAR_ID, '批量删除'));
+  }
+  function installMenuEntry() {
+    const host = document.getElementById('extensionsMenu');
+    if (!host || document.getElementById(MENU_ID)) return;
+    const root = entryElement('div', MENU_ID, 'extension_container');
+    const item = entryElement('div', 'tavern-batch-delete-menu-open', 'list-group-item flex-container flexGap5 interactable');
+    item.tabIndex = 0;
+    item.setAttribute('role', 'listitem');
+    item.appendChild(entryElement('div', '', 'fa-fw fa-solid fa-trash extensionsMenuExtensionButton'));
+    item.appendChild(entryElement('span', '', '', '批量删除脚本'));
+    item.onclick = event => { event?.preventDefault?.(); openDialogSafely(); };
+    item.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') item.onclick(event); };
+    root.appendChild(item); host.appendChild(root);
+  }
+  function installEntries() {
+    if (entriesStopped || !document.body) return;
+    // 各入口独立安装，某个容器或主题异常不阻止其它入口。
+    for (const install of [installSettingsEntry, installBarEntry, installMenuEntry, installFloatingButton]) {
+      try { install(); }
+      catch (error) { notify(`酒馆助手批量删除初始化失败：${error.message || error}`, 'error'); }
+    }
   }
 
   function openDialog() {
@@ -434,31 +523,50 @@
     load(); panel.focus();
   }
 
-  function initialize() {
-    try {
-      const missing = apiError();
-      if (missing) { notify(missing, 'error'); return; }
-      installFloatingButton();
-      showLoadNoticeOnce();
-    } catch (error) {
-      notify(`酒馆助手批量删除初始化失败：${error.message || error}`, 'error');
+  let entriesStopped = false;
+  let observer = null;
+  let installPending = false;
+  function startObserver() {
+    if (entriesStopped || observer || !document.body || typeof MutationObserver !== 'function') return;
+    observer = new MutationObserver(mutations => {
+      const owned = node => {
+        for (let current = node; current; current = current.parentNode) {
+          if ([SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID].includes(current.id)) return true;
+        }
+        return false;
+      };
+      // 自己插入的入口和入口内部的变化无需再安装。移除入口仍需补装。
+      const relevant = mutations.some(mutation => mutation.type === 'childList' && !owned(mutation.target) &&
+        (Array.from(mutation.removedNodes).some(node => !owned(node) || !document.body.contains(node)) ||
+          Array.from(mutation.addedNodes).some(node => !owned(node))));
+      if (!relevant || installPending || entriesStopped) return;
+      installPending = true;
+      setTimeout(() => { installPending = false; installEntries(); }, 100);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+  function retryEntries(attempt = 0) {
+    if (entriesStopped) return;
+    installEntries(); startObserver();
+    if (attempt < 60 && (!document.getElementById(SETTINGS_ID) ||
+      !document.getElementById(BAR_ID) || !document.getElementById(MENU_ID))) {
+      setTimeout(() => retryEntries(attempt + 1), 500);
     }
   }
+  function onDOMReady() { installEntries(); startObserver(); }
 
-  // loading_order 只保证加载顺序；酒馆助手可能仍在异步初始化。
-  // 首次立即检查，之后每 500ms 检查一次，最多等待约 30 秒。
+  // API 仅用于就绪预检和提示，绝不阻止入口安装。
   function waitForTavernHelper(attempt = 0) {
+    if (entriesStopped) return;
     try {
       if (window.TavernHelper) {
         const missing = apiError();
-        if (missing) { notify(missing, 'error'); return; }
-        if (!document.body && document.readyState === 'loading') {
-          document.addEventListener('DOMContentLoaded', initialize, { once: true });
-        } else initialize();
+        if (missing) notify(missing, 'error');
+        else showLoadNoticeOnce();
         return;
       }
       if (attempt >= 60) {
-        notify('未检测到酒馆助手，请先安装并启用酒馆助手后刷新', 'error');
+        notify('未检测到酒馆助手，请先安装并启用酒馆助手后刷新；批量删除入口已保留，可在底栏或扩展设置中找到。', 'error');
         return;
       }
       setTimeout(() => waitForTavernHelper(attempt + 1), 500);
@@ -466,5 +574,12 @@
       notify(`酒馆助手批量删除初始化失败：${error.message || error}`, 'error');
     }
   }
+  retryEntries(); // JS 一执行就安装；DOM/容器晚出现时继续补装。
+  document.addEventListener('DOMContentLoaded', onDOMReady, { once: true });
+  window.addEventListener('pagehide', () => {
+    entriesStopped = true;
+    observer?.disconnect();
+    document.removeEventListener('DOMContentLoaded', onDOMReady);
+  }, { once: true });
   waitForTavernHelper();
 })();

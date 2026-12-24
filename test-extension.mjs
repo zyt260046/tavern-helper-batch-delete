@@ -5,7 +5,10 @@ import vm from 'node:vm';
 const source = fs.readFileSync(new URL('./index.js', import.meta.url), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(new URL('./manifest.json', import.meta.url), 'utf8'));
 const FLOAT_ID = 'tavern-batch-delete-floating-entry';
-const LOAD_MESSAGE = '酒馆助手批量删除已加载，点右下角悬浮按钮打开';
+const SETTINGS_ID = 'tavern-batch-delete-settings-entry';
+const BAR_ID = 'tavern-batch-delete-bar-entry';
+const MENU_ID = 'tavern-batch-delete-menu-entry';
+const LOAD_MESSAGE = '酒馆助手批量删除已加载：点底栏「批量删除」，或扩展设置「酒馆助手批量删除」打开；魔法棒菜单也有入口。';
 const script = (id, enabled, name = id) => ({
   type: 'script', id, enabled, name, content: `code:${id}`, info: '作者注释',
   button: { enabled: true, buttons: [] }, data: { nested: id }, export_with: { data: false },
@@ -27,9 +30,19 @@ class Element {
   }
   get textContent() { return this._text + this.children.map(node => node.textContent).join(''); }
   set textContent(value) { this._text = String(value); this.replaceChildren(); }
-  appendChild(node) { node.parentNode = this; this.children.push(node); return node; }
+  appendChild(node) {
+    if (node.parentNode) node.remove();
+    node.parentNode = this; this.children.push(node);
+    this.ownerDocument.record(this, [node], []); return node;
+  }
   replaceChildren(...nodes) { this.children.forEach(node => { node.parentNode = null; }); this.children = []; nodes.forEach(node => this.appendChild(node)); }
-  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(node => node !== this); this.parentNode = null; }
+  remove() {
+    if (this.parentNode) {
+      const parent = this.parentNode;
+      parent.children = parent.children.filter(node => node !== this); this.parentNode = null;
+      this.ownerDocument.record(parent, [], [this]);
+    }
+  }
   setAttribute(key, value) { this.attributes[key] = value; if (key === 'id') this.id = value; }
   focus() { this.ownerDocument.activeElement = this; }
   contains(node) { return node === this || this.children.some(child => child.contains(node)); }
@@ -42,7 +55,12 @@ class Element {
 }
 const all = node => node ? [node, ...node.children.flatMap(all)] : [];
 function makeDocument() {
-  const doc = { downloads: [], listeners: {}, readyState: 'complete',
+  const doc = { downloads: [], listeners: {}, readyState: 'complete', observers: [],
+    record(target, addedNodes, removedNodes) {
+      for (const observer of doc.observers) {
+        if (observer.target?.contains(target)) observer.records.push({ type: 'childList', target, addedNodes, removedNodes });
+      }
+    },
     createElement: tag => new Element(tag, doc),
     getElementById: id => all(doc.body).find(node => node.id === id) || null,
     addEventListener: (type, fn) => { doc.listeners[type] = fn; },
@@ -55,6 +73,14 @@ function makeDocument() {
 function makeStorage() {
   const values = new Map();
   return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)) };
+}
+function addContainers(doc, settings = 'extensions_settings', destination = 'rightSendForm') {
+  for (const id of [settings, 'extensionsMenu', 'send_form']) {
+    const node = doc.createElement('div'); node.id = id; doc.body.appendChild(node);
+  }
+  if (destination) {
+    const node = doc.createElement('div'); node.id = destination; doc.getElementById('send_form').appendChild(node);
+  }
 }
 function environment(options = {}) {
   const doc = makeDocument(), notices = [], writes = [], reads = [], timers = [], listeners = {};
@@ -71,7 +97,9 @@ function environment(options = {}) {
     },
   };
   for (const name of options.missing || []) delete helper[name];
-  const window = { sessionStorage: options.storage || makeStorage(),
+  if (!options.noContainers) addContainers(doc, options.settings, options.destination);
+  if (options.loading) { doc.body = null; doc.readyState = 'loading'; }
+  const window = { sessionStorage: options.storage || makeStorage(), performance: { timeOrigin: options.timeOrigin || 1000 },
     alert: message => notices.push(['alert', message]),
     toastr: Object.fromEntries(['info', 'success', 'warning', 'error'].map(kind => [kind, message => notices.push([kind, message])])),
     addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
@@ -80,6 +108,11 @@ function environment(options = {}) {
   Object.defineProperty(window, 'parent', { get() { throw new Error('扩展不应读取 parent'); } });
   if (!options.delayed) window.TavernHelper = helper;
   const sandbox = { window, document: doc, console: { log() {}, warn() {} },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; this.records = []; doc.observers.push(this); }
+      observe(target) { this.target = target; }
+      disconnect() { this.target = null; this.records = []; }
+    },
     setTimeout: (fn, delay) => { timers.push({ fn, delay }); return timers.length; },
     __TAVERN_BATCH_DELETE_TEST__: value => { core = value; },
   };
@@ -89,7 +122,12 @@ function environment(options = {}) {
     get elapsed() { return elapsed; },
     tick() { const timer = timers.shift(); assert.ok(timer, '存在待执行定时器'); elapsed += timer.delay; timer.fn(); },
     dispatchWindow: type => (listeners[type] || []).slice().forEach(fn => fn()),
-    open() { button(this, '批量删除').click(); },
+    flushMutations() {
+      for (const observer of doc.observers) {
+        const records = observer.records.splice(0); if (records.length) observer.callback(records);
+      }
+    },
+    open() { doc.getElementById(BAR_ID).click(); },
   };
 }
 const button = (env, text) => {
@@ -103,17 +141,21 @@ const row = (env, name) => all(env.doc.body).find(node => node.className.split('
 let passed = 0;
 async function test(name, fn) { await fn(); passed++; console.log(`通过：${name}`); }
 
-await test('manifest 是可安装的 v2.0.0 扩展，加载顺序在酒馆助手之后', () => {
+await test('manifest 是可安装的 v2.1.0 扩展，加载顺序在酒馆助手之后', () => {
   assert.deepEqual(manifest, {
     display_name: '酒馆助手批量删除', loading_order: 101, js: 'index.js', author: 'zyt260046',
-    version: '2.0.0', homePage: 'https://github.com/zyt260046/tavern-helper-batch-delete',
+    version: '2.1.0', homePage: 'https://github.com/zyt260046/tavern-helper-batch-delete',
     auto_update: true, minimum_client_version: '1.13.0',
   });
 });
 await test('异步等待 TavernHelper，主页面创建按钮并点击打开弹窗', () => {
   const env = environment({ delayed: true });
-  assert.equal(floating(env), null); assert.equal(env.notices.length, 0);
-  env.tick(); env.tick(); assert.equal(floating(env), null);
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID]) assert.ok(env.doc.getElementById(id));
+  for (const id of [BAR_ID, 'tavern-batch-delete-settings-open', 'tavern-batch-delete-menu-open']) {
+    env.doc.getElementById(id).click(); assert.equal(modal(env), null);
+  }
+  assert.ok(env.notices.some(([, text]) => text.includes('未检测到酒馆助手')));
+  env.tick(); env.tick(); assert.ok(floating(env));
   env.window.TavernHelper = env.helper; env.tick();
   assert.equal(env.elapsed, 1500); assert.ok(floating(env));
   assert.equal(env.timers.length, 0);
@@ -153,31 +195,34 @@ await test('TavernHelper 缺失等满 30 秒后明确提示并停止轮询', () 
   const env = environment({ delayed: true });
   for (let i = 0; i < 59; i++) env.tick();
   assert.equal(env.notices.length, 0); env.tick();
-  assert.equal(env.elapsed, 30000); assert.equal(env.timers.length, 0); assert.equal(floating(env), null);
-  assert.deepEqual(env.notices, [['error', '未检测到酒馆助手，请先安装并启用酒馆助手后刷新']]);
+  assert.equal(env.elapsed, 30000); assert.equal(env.timers.length, 0); assert.ok(floating(env));
+  assert.deepEqual(env.notices, [['error', '未检测到酒馆助手，请先安装并启用酒馆助手后刷新；批量删除入口已保留，可在底栏或扩展设置中找到。']]);
 });
 await test('每个必需 API 缺失都提示版本问题，不误报加载成功', () => {
   for (const name of ['getScriptTrees', 'replaceScriptTrees', 'updateScriptTreesWith']) {
     const env = environment({ missing: [name] });
-    assert.equal(floating(env), null); assert.equal(env.timers.length, 0);
+    assert.ok(floating(env)); assert.equal(env.timers.length, 0);
+    env.open(); assert.equal(modal(env), null);
     assert.ok(env.notices.some(([kind, text]) => kind === 'error' && text.includes(name) && text.includes('升级酒馆助手后刷新')));
     assert.equal(env.notices.some(([, text]) => text === LOAD_MESSAGE), false);
   }
 });
-await test('就绪后 DOM 初始化失败与打开失败提示具体错误', () => {
-  const env = environment({ delayed: true });
+await test('入口初始化失败与打开失败提示具体错误', () => {
+  const env = environment();
+  floating(env).remove(); env.doc.getElementById(BAR_ID).remove();
   env.doc.createElement = () => { throw new Error('DOM 创建失败'); };
-  env.window.TavernHelper = env.helper; env.tick();
+  env.core.installEntries();
   assert.ok(env.notices.some(([kind, text]) => kind === 'error' && text.includes('初始化失败：DOM 创建失败')));
-  assert.equal(env.notices.some(([, text]) => text === LOAD_MESSAGE), false);
   const opened = environment(); opened.doc.createElement = env.doc.createElement; opened.open();
   assert.ok(opened.notices.some(([kind, text]) => kind === 'error' && text.includes('打开批量删除窗口失败：DOM 创建失败')));
 });
-await test('DOM 尚未就绪时等待 DOMContentLoaded 再初始化', () => {
-  const env = environment({ delayed: true }); const body = env.doc.body;
-  env.doc.body = null; env.doc.readyState = 'loading'; env.window.TavernHelper = env.helper; env.tick();
-  assert.equal(env.notices.length, 0);
-  env.doc.body = body; env.doc.listeners.DOMContentLoaded(); assert.ok(floating(env));
+await test('DOM 尚未就绪时 DOMContentLoaded 补装，不依赖 API', () => {
+  const env = environment({ delayed: true, loading: true });
+  assert.equal(floating(env), null);
+  env.doc.body = new Element('body', env.doc); addContainers(env.doc);
+  env.doc.listeners.DOMContentLoaded();
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID]) assert.ok(env.doc.getElementById(id));
+  env.open(); assert.equal(modal(env), null);
 });
 await test('按钮去重、加载 toast 会话节流、×隐藏与 pagehide 清理', () => {
   const env = environment(); env.open(); env.open();
@@ -186,7 +231,7 @@ await test('按钮去重、加载 toast 会话节流、×隐藏与 pagehide 清�
   assert.equal(all(env.doc.body).filter(node => node.id === FLOAT_ID).length, 1);
   assert.equal(env.notices.filter(([, text]) => text === LOAD_MESSAGE).length, 1);
   button(env, '×').click(); assert.equal(floating(env), null); env.reload(); assert.equal(floating(env), null);
-  assert.equal(env.window.sessionStorage.getItem('tavern-batch-delete-extension-floating-hidden-v2'), '1');
+  assert.equal(env.window.sessionStorage.getItem('tavern-batch-delete-extension-floating-hidden-v2.1'), '1');
   const cleanup = environment(); cleanup.open(); cleanup.dispatchWindow('pagehide');
   assert.equal(floating(cleanup), null); assert.equal(modal(cleanup), null);
 });
@@ -223,5 +268,65 @@ await test('名称纯文本渲染，备份下载失败提示，API 消失时阻�
   delete gone.window.TavernHelper;
   await button(gone, '确认删除 4 个').click(); assert.equal(gone.writes.length, 0); assert.equal(gone.doc.downloads.length, 0);
   assert.ok(gone.notices.some(([kind, text]) => kind === 'error' && text.includes('未检测到酒馆助手')));
+});
+await test('三个主入口都打开弹窗，设置抽屉可展开', () => {
+  const env = environment();
+  const settings = env.doc.getElementById(SETTINGS_ID);
+  assert.equal(settings.parentNode.id, 'extensions_settings');
+  assert.ok(settings.textContent.includes('酒馆助手批量删除'));
+  const header = settings.children[0].children[0], content = settings.children[0].children[1];
+  header.click(); assert.equal(content.style.display, 'block');
+  assert.equal(header.attributes['aria-expanded'], 'true');
+  header.click(); assert.equal(content.style.display, 'none');
+  assert.equal(env.doc.getElementById(BAR_ID).parentNode.id, 'rightSendForm');
+  for (const id of [BAR_ID, 'tavern-batch-delete-settings-open', 'tavern-batch-delete-menu-open']) {
+    env.doc.getElementById(id).click(); assert.ok(modal(env)); button(env, '关闭').click();
+  }
+  for (let i = 0; i < 5; i++) env.core.installEntries();
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID, FLOAT_ID]) {
+    assert.equal(all(env.doc.body).filter(node => node.id === id).length, 1);
+  }
+});
+await test('容器后出现靠重试补装，重建靠 Observer 补装，自身 mutation 不循环', () => {
+  const env = environment({ noContainers: true });
+  assert.ok(floating(env)); assert.equal(env.doc.getElementById(BAR_ID), null);
+  addContainers(env.doc); env.tick();
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID]) assert.ok(env.doc.getElementById(id));
+  env.flushMutations(); if (env.timers.length) env.tick();
+  env.flushMutations(); assert.equal(env.timers.length, 0);
+  for (const id of ['extensions_settings', 'extensionsMenu', 'send_form']) env.doc.getElementById(id).remove();
+  addContainers(env.doc); env.flushMutations();
+  assert.equal(env.timers.length, 1); env.tick();
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID]) assert.ok(env.doc.getElementById(id));
+  env.flushMutations(); assert.equal(env.timers.length, 0);
+  env.doc.getElementById(BAR_ID).remove(); env.flushMutations(); env.tick();
+  assert.ok(env.doc.getElementById(BAR_ID));
+  env.flushMutations(); assert.equal(env.timers.length, 0);
+  const late = environment({ noContainers: true });
+  for (let i = 0; i < 60; i++) late.tick();
+  assert.equal(late.timers.length, 0);
+  addContainers(late.doc); late.flushMutations(); late.tick();
+  for (const id of [SETTINGS_ID, BAR_ID, MENU_ID]) assert.ok(late.doc.getElementById(id));
+  late.flushMutations(); assert.equal(late.timers.length, 0);
+});
+await test('备用容器优先级正确，晚出现的首选底栏会接管按钮', () => {
+  for (const destination of ['leftSendForm', 'qr--bar', null]) {
+    const env = environment({ settings: 'extensions_settings2', destination });
+    assert.equal(env.doc.getElementById(SETTINGS_ID).parentNode.id, 'extensions_settings2');
+    assert.equal(env.doc.getElementById(BAR_ID).parentNode.id, destination || 'send_form');
+    const preferred = env.doc.createElement('div'); preferred.id = 'rightSendForm';
+    env.doc.getElementById('send_form').appendChild(preferred); env.flushMutations(); env.tick();
+    assert.equal(env.doc.getElementById(BAR_ID).parentNode, preferred);
+    env.flushMutations(); assert.equal(env.timers.length, 0);
+  }
+});
+await test('旧隐藏与提示标记不影响 v2.1，每次刷新提示一次', () => {
+  const storage = makeStorage();
+  storage.setItem('tavern-batch-delete-extension-floating-hidden-v2', '1');
+  storage.setItem('tavern-batch-delete-extension-load-notice-v2', '1');
+  const env = environment({ storage }); assert.ok(floating(env));
+  env.reload(); assert.equal(env.notices.filter(([, text]) => text === LOAD_MESSAGE).length, 1);
+  const refreshed = environment({ storage, timeOrigin: 2000 });
+  assert.equal(refreshed.notices.filter(([, text]) => text === LOAD_MESSAGE).length, 1);
 });
 console.log(`\n扩展版全部 ${passed} 组测试通过。DOM 为最小 mock，未验证真实移动端排版与文件落盘。`);
