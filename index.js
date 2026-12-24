@@ -1,15 +1,16 @@
-// SillyTavern 第三方扩展：酒馆助手批量删除 v2.1.0。无需导入库或构建。
+// SillyTavern 第三方扩展：酒馆助手批量删除 v2.2.0。无需导入库或构建。
 (() => {
   'use strict';
   const NAME = '批量删除脚本';
   const SCOPES = { global: '全局脚本', character: '角色脚本', preset: '预设脚本' };
-  const LOAD_MESSAGE = '酒馆助手批量删除已加载：点底栏「批量删除」，或扩展设置「酒馆助手批量删除」打开；魔法棒菜单也有入口。';
+  console.log('[酒馆助手批量删除] v2.2.0 script executed');
+  const LOAD_MESSAGE = '酒馆助手批量删除 v2.2.0 已加载';
   const FLOAT_ID = 'tavern-batch-delete-floating-entry';
   const SETTINGS_ID = 'tavern-batch-delete-settings-entry';
   const BAR_ID = 'tavern-batch-delete-bar-entry';
   const MENU_ID = 'tavern-batch-delete-menu-entry';
   // timeOrigin 在同一页面内不变，刷新后改变：每次刷新提示一次。
-  const LOAD_NOTICE_KEY = 'tavern-batch-delete-extension-load-notice-v2.1';
+  const LOAD_NOTICE_KEY = 'tavern-batch-delete-extension-load-notice-v2.2';
   const PAGE_NOTICE_TOKEN = String(window.performance?.timeOrigin || Date.now());
   const FLOAT_HIDDEN_KEY = 'tavern-batch-delete-extension-floating-hidden-v2.1';
 
@@ -59,11 +60,12 @@
   }
 
   // 仅显式测试环境取得纯函数；正常运行不向全局注入测试接口。
-  if (typeof globalThis.__TAVERN_BATCH_DELETE_TEST__ === 'function') {
-    globalThis.__TAVERN_BATCH_DELETE_TEST__({ flattenScripts, isProtected, selectableScripts, disabledIds, filterTrees, backupFolder, installEntries });
-  }
+  const testOptions = typeof globalThis.__TAVERN_BATCH_DELETE_TEST__ === 'function'
+    ? globalThis.__TAVERN_BATCH_DELETE_TEST__({ flattenScripts, isProtected, selectableScripts, disabledIds, filterTrees, backupFolder, installEntries, registerSlashCommand, installClickDelegate }) || {}
+    : {};
 
   let active = null;
+  let loadNoticeShown = false;
   function notify(message, kind = 'info', options = {}) {
     // toastr 的消息会作为 HTML 处理，故即使提示含异常文本也要转义。
     const escaped = String(message).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -117,7 +119,9 @@
     }
   }
 
-  function openDialogSafely() {
+  function openDialogSafely(entryName = '入口') {
+    console.log(`[酒馆助手批量删除] 点击入口：${entryName}`);
+    notify('正在打开批量删除…', 'info', { silent: true });
     try { openDialog(); } catch (error) { notify(`打开批量删除窗口失败：${error.message || error}`, 'error'); }
   }
 
@@ -146,10 +150,7 @@
     open.className = 'tbd-floating-open';
     open.textContent = '批量删除';
     open.setAttribute('aria-label', '打开批量删除弹窗');
-    open.onclick = event => {
-      if (event && event.preventDefault) event.preventDefault();
-      openDialogSafely();
-    };
+    protectEntry(open);
     const close = doc.createElement('button');
     close.type = 'button';
     close.className = 'tbd-floating-close';
@@ -176,11 +177,71 @@
   }
 
   function showLoadNoticeOnce() {
+    if (loadNoticeShown) return;
     const storage = getSessionStorage();
     try { if (storage?.getItem(LOAD_NOTICE_KEY) === PAGE_NOTICE_TOKEN) return; } catch (_) { /* 存储不可用 */ }
     if (notify(LOAD_MESSAGE, 'info', { silent: true })) {
+      loadNoticeShown = true;
       try { storage?.setItem(LOAD_NOTICE_KEY, PAGE_NOTICE_TOKEN); } catch (_) { /* 存储不可用 */ }
     }
+  }
+
+  function protectEntry(node) {
+    for (const [key, value] of Object.entries({ 'pointer-events': 'auto', position: 'relative', 'z-index': '2147482001' })) {
+      node.style.setProperty(key, value, 'important');
+    }
+  }
+  let clickDelegateInstalled = false;
+  function installClickDelegate() {
+    if (clickDelegateInstalled) return;
+    clickDelegateInstalled = true;
+    const selector = `#${BAR_ID},#tavern-batch-delete-settings-open,#tavern-batch-delete-menu-open,.tbd-floating-open,#tavern-batch-delete-settings-header`;
+    const handle = event => {
+      const entry = event.target?.closest?.(selector);
+      if (!entry) return;
+      event.preventDefault(); event.stopPropagation();
+      if (entry.id === 'tavern-batch-delete-settings-header') {
+        const drawer = entry.parentNode;
+        const content = drawer.querySelector('.inline-drawer-content');
+        const icon = entry.querySelector('.inline-drawer-icon');
+        if (!content) return;
+        const expanded = content.style.display === 'none';
+        content.style.display = expanded ? 'block' : 'none';
+        entry.setAttribute('aria-expanded', String(expanded));
+        if (icon) icon.className = `inline-drawer-icon fa-solid fa-circle-chevron-${expanded ? 'up up' : 'down down'}`;
+        return;
+      }
+      openDialogSafely(entry.id || '悬浮按钮');
+    };
+    // 同一页意外重复执行时也只保留一个捕获监听，更新到最新实例。
+    const key = '__tavernBatchDeleteClickDelegate';
+    if (window[key]) document.removeEventListener('click', window[key], true);
+    window[key] = handle;
+    document.addEventListener('click', handle, true);
+  }
+
+  let slashRegistration = null;
+  function registerSlashCommand() {
+    if (slashRegistration) return slashRegistration;
+    slashRegistration = Promise.resolve().then(async () => {
+      const modules = testOptions.importSlashCommands
+        ? await testOptions.importSlashCommands()
+        : await Promise.all([
+          import('../../../slash-commands/SlashCommandParser.js'),
+          import('../../../slash-commands/SlashCommand.js'),
+        ]);
+      const [{ SlashCommandParser }, { SlashCommand }] = modules;
+      if (typeof SlashCommandParser?.addCommandObject !== 'function' || typeof SlashCommand?.fromProps !== 'function') {
+        throw new Error('斜杠命令类不可用');
+      }
+      SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'batch-delete-scripts', aliases: ['bds'],
+        helpString: '打开酒馆助手批量删除弹窗，底栏输入 /batch-delete-scripts 或 /bds',
+        callback: () => { openDialogSafely('/batch-delete-scripts'); return ''; },
+      }));
+      return true;
+    }).catch(error => { console.warn('[酒馆助手批量删除] 斜杠命令入口不可用', error); return false; });
+    return slashRegistration;
   }
 
   function entryElement(tag, id, className, text) {
@@ -202,17 +263,17 @@
       border: '1px solid #8b789e', borderRadius: '6px',
       background: '#342a40', color: '#f2eaf7', cursor: 'pointer', touchAction: 'manipulation',
     });
-    button.onclick = event => { event?.preventDefault?.(); openDialogSafely(); };
+    protectEntry(button);
     return button;
   }
   function installSettingsEntry() {
-    const host = document.getElementById('extensions_settings') || document.getElementById('extensions_settings2');
+    const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     const existing = document.getElementById(SETTINGS_ID);
     if (existing) { if (!host.contains(existing)) host.appendChild(existing); return; }
     const root = entryElement('div', SETTINGS_ID, 'extension_container');
     const drawer = entryElement('div', '', 'inline-drawer');
-    const header = entryElement('div', '', 'inline-drawer-toggle inline-drawer-header');
+    const header = entryElement('div', 'tavern-batch-delete-settings-header', 'inline-drawer-toggle inline-drawer-header');
     header.appendChild(entryElement('b', '', '', '酒馆助手批量删除'));
     const icon = entryElement('div', '', 'inline-drawer-icon fa-solid fa-circle-chevron-down down');
     header.appendChild(icon);
@@ -223,15 +284,8 @@
     content.style.display = 'none';
     content.appendChild(entryElement('p', '', '', '多选并批量删除酒馆助手的全局、角色或预设脚本。删除前可下载备份，并需确认名单；请先安装并启用酒馆助手。'));
     content.appendChild(entryButton('tavern-batch-delete-settings-open', '打开批量删除'));
-    // 自己控制展开，阻止 ST 的委托处理再次切换，确保移动端和主题下也能展开。
-    header.onclick = event => {
-      event?.preventDefault?.(); event?.stopPropagation?.();
-      const expanded = content.style.display === 'none';
-      content.style.display = expanded ? 'block' : 'none';
-      header.setAttribute('aria-expanded', String(expanded));
-      icon.className = `inline-drawer-icon fa-solid fa-circle-chevron-${expanded ? 'up up' : 'down down'}`;
-    };
-    header.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') header.onclick(event); };
+    header.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); header.click(); } };
+    protectEntry(header);
     Object.assign(header.style, { minHeight: '36px', cursor: 'pointer', padding: '6px' });
     drawer.appendChild(header); drawer.appendChild(content); root.appendChild(drawer); host.appendChild(root);
   }
@@ -253,8 +307,8 @@
     item.setAttribute('role', 'listitem');
     item.appendChild(entryElement('div', '', 'fa-fw fa-solid fa-trash extensionsMenuExtensionButton'));
     item.appendChild(entryElement('span', '', '', '批量删除脚本'));
-    item.onclick = event => { event?.preventDefault?.(); openDialogSafely(); };
-    item.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') item.onclick(event); };
+    protectEntry(item);
+    item.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); } };
     root.appendChild(item); host.appendChild(root);
   }
   function installEntries() {
@@ -267,11 +321,12 @@
   }
 
   function openDialog() {
-    if (active) { active.focus(); return; }
-    const missing = apiError();
-    if (missing) { notify(missing, 'error'); return; }
     const doc = document;
-    if (!doc.body) { notify('页面尚未准备好，请稍后再点按钮。', 'warning'); return; }
+    if (active) {
+      if (doc.documentElement?.contains(active.root)) { active.focus(); return; }
+      active.close(); // 弹窗被主题移除后恢复滚动和监听，再重新打开。
+    }
+    if (!doc.body && !doc.documentElement) { notify('页面尚未准备好，请稍后再点按钮。', 'warning'); return; }
     const el = (tag, className, text) => {
       const node = doc.createElement(tag);
       if (className) node.className = className;
@@ -279,6 +334,9 @@
       return node;
     };
     const root = el('div', 'tbd-root');
+    for (const [key, value] of Object.entries({ position: 'fixed', inset: '0', 'z-index': '2147483647', display: 'flex', 'pointer-events': 'auto' })) {
+      root.style.setProperty(key, value, 'important');
+    }
     const style = el('style');
     style.textContent = `
       .tbd-root{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.76);display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box;color:#eee;font:15px/1.5 system-ui,sans-serif;color-scheme:dark;overscroll-behavior:contain}
@@ -342,12 +400,13 @@
     let busy = false;
     let confirmation = null;
     const previousFocus = doc.activeElement;
-    const previousOverflow = doc.body.style.overflow;
-    doc.body.style.overflow = 'hidden';
+    const scrollHost = doc.body || doc.documentElement;
+    const previousOverflow = scrollHost.style.overflow;
+    scrollHost.style.overflow = 'hidden';
     function close() {
       if (busy) return;
       root.remove();
-      doc.body.style.overflow = previousOverflow;
+      scrollHost.style.overflow = previousOverflow;
       doc.removeEventListener('keydown', onKey);
       window.removeEventListener('pagehide', onHide);
       active = null;
@@ -369,8 +428,18 @@
     root.onclick = event => { if (event.target === root && !confirmation) close(); };
     doc.addEventListener('keydown', onKey);
     window.addEventListener('pagehide', onHide);
-    active = { focus: () => (confirmation || panel).focus() };
-    doc.body.appendChild(root);
+    try {
+      (doc.body || doc.documentElement).appendChild(root);
+      const computed = window.getComputedStyle?.(root);
+      if (!doc.documentElement.contains(root) || computed?.display === 'none' || computed?.visibility === 'hidden' ||
+        (typeof root.getClientRects === 'function' && !root.getClientRects().length)) {
+        doc.documentElement.appendChild(root);
+      }
+    } catch (error) {
+      try { doc.documentElement.appendChild(root); }
+      catch (fallbackError) { close(); throw fallbackError; }
+    }
+    active = { root, close: onHide, focus: () => (confirmation || panel).focus() };
 
     function updateCount() {
       count.textContent = `已选 ${selected.size} 个脚本`;
@@ -392,7 +461,7 @@
     function render() {
       list.replaceChildren();
       updateCount();
-      if (!loaded) { list.appendChild(el('p', 'tbd-empty', '列表无法读取，请查看上方提示。')); return; }
+      if (!loaded) { list.appendChild(el('p', 'tbd-empty', hint.textContent || '列表无法读取，请查看上方提示。')); return; }
       if (!trees.length) { list.appendChild(el('p', 'tbd-empty', '此范围没有脚本或文件夹。')); return; }
       const query = search.value.trim().toLocaleLowerCase();
       const matches = item => String(item.name || '').toLocaleLowerCase().includes(query);
@@ -430,6 +499,8 @@
     function load(clear = true) {
       if (clear) selected.clear();
       try {
+        const missing = apiError();
+        if (missing) throw new Error(missing);
         trees = window.TavernHelper.getScriptTrees({ type: scope });
         if (!Array.isArray(trees)) throw new Error('脚本列表 API 返回值不是数组');
         loaded = true;
@@ -553,7 +624,17 @@
       setTimeout(() => retryEntries(attempt + 1), 500);
     }
   }
-  function onDOMReady() { installEntries(); startObserver(); }
+  function onDOMReady() { installEntries(); startObserver(); showLoadNoticeOnce(); }
+  function listenForAppReady() {
+    try {
+      const { eventSource, event_types } = window.SillyTavern?.getContext?.() || {};
+      if (typeof eventSource?.on !== 'function' || !event_types) return;
+      for (const type of new Set([event_types.APP_INITIALIZED, event_types.APP_READY].filter(Boolean))) {
+        // ST 会 await APP_READY handler；补装延后，立即返回。
+        eventSource.on(type, () => { setTimeout(() => { if (!entriesStopped) onDOMReady(); }, 0); });
+      }
+    } catch (error) { /* getContext 不可用时保留所有其它安装路径。 */ }
+  }
 
   // API 仅用于就绪预检和提示，绝不阻止入口安装。
   function waitForTavernHelper(attempt = 0) {
@@ -574,6 +655,14 @@
       notify(`酒馆助手批量删除初始化失败：${error.message || error}`, 'error');
     }
   }
+  showLoadNoticeOnce(); // 不等待 TavernHelper；toastr 缺失时静默。
+  installClickDelegate();
+  listenForAppReady();
+  try {
+    const jquery = window.jQuery || window.$;
+    if (typeof jquery === 'function') jquery(() => { if (!entriesStopped) onDOMReady(); });
+  } catch (_) { /* jQuery ready 失败不影响其它路径 */ }
+  registerSlashCommand();
   retryEntries(); // JS 一执行就安装；DOM/容器晚出现时继续补装。
   document.addEventListener('DOMContentLoaded', onDOMReady, { once: true });
   window.addEventListener('pagehide', () => {

@@ -3,7 +3,7 @@
   "loading_order": 101,
   "js": "index.js",
   "author": "zyt260046",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "homePage": "https://github.com/zyt260046/tavern-helper-batch-delete",
   "auto_update": true,
   "minimum_client_version": "1.13.0"
